@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+
 import {
+  Briefcase,
   CalendarRange,
   ClipboardList,
   Layers,
@@ -18,13 +20,17 @@ import {
   EmailNotificationModal,
 } from '../EmailNotificationModal';
 import { AdminCalendarTasksView } from './AdminCalendarTasksView';
+import {
+  AdminCommesseView,
+  type PlanTaskFromCommessaPayload,
+} from './AdminCommesseView';
 import { AdminMaterialsReportView } from './AdminMaterialsReportView';
 import { AdminArticlesView } from './AdminArticlesView';
 import { AdminTeamSettingsView } from './AdminTeamSettingsView';
 import { MobileAdminPortal } from '../mobile/MobileAdminPortal';
 import { OnCallCalendarView } from '../OnCallCalendarView';
 
-type AdminSection = 'calendar' | 'on_call' | 'materials' | 'articles' | 'team';
+type AdminSection = 'calendar' | 'commesse' | 'on_call' | 'materials' | 'articles' | 'team';
 
 const SIDEBAR_STORAGE_KEY = 'site_admin_sidebar_expanded';
 
@@ -51,6 +57,8 @@ export const AdminPortal: React.FC = () => {
   }, []);
 
   const [section, setSection] = useState<AdminSection>('calendar');
+  const [pendingPlanCommessa, setPendingPlanCommessa] =
+    useState<PlanTaskFromCommessaPayload | null>(null);
   const [emailDraft, setEmailDraft] = useState<EmailDraftConfig | null>(null);
   const [sidebarExpanded, setSidebarExpanded] = useState<boolean>(() => {
     try {
@@ -95,6 +103,7 @@ export const AdminPortal: React.FC = () => {
             : 'Calendario e Task',
         icon: CalendarRange,
       },
+      { id: 'commesse', label: 'Commesse & ODL', icon: Briefcase },
       { id: 'on_call', label: 'Reperibilità', icon: PhoneCall },
       { id: 'materials', label: 'Consuntivo Materiali', icon: ClipboardList },
       { id: 'articles', label: 'Catalogo Articoli', icon: Layers },
@@ -103,6 +112,7 @@ export const AdminPortal: React.FC = () => {
 
   const sectionTitles: Record<AdminSection, string> = {
     calendar: 'Pianificazione Interventi e Squadre',
+    commesse: 'Portale Commesse e Ordini di Lavoro',
     materials: 'Consuntivo Materiali',
     on_call: 'Calendario Reperibilità e Sostituzioni',
     articles: 'Catalogo Articoli',
@@ -175,8 +185,8 @@ export const AdminPortal: React.FC = () => {
                   type="button"
                   onClick={() => setSection(item.id)}
                   className={`w-full flex items-center min-h-[40px] rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${sidebarExpanded
-                      ? 'gap-2 px-4 py-2'
-                      : 'justify-center px-0 py-2'
+                    ? 'gap-2 px-4 py-2'
+                    : 'justify-center px-0 py-2'
                     } ${active
                       ? 'bg-slate-900 text-white border-slate-950 hover:bg-slate-800'
                       : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
@@ -306,7 +316,19 @@ export const AdminPortal: React.FC = () => {
           }
         >
           {section === 'calendar' && (
-            <AdminCalendarTasksView onOpenEmailModal={setEmailDraft} />
+            <AdminCalendarTasksView
+              onOpenEmailModal={setEmailDraft}
+              pendingPlanCommessa={pendingPlanCommessa}
+              onConsumePendingPlanCommessa={() => setPendingPlanCommessa(null)}
+            />
+          )}
+          {section === 'commesse' && (
+            <AdminCommesseView
+              onPlanTaskFromCommessa={(payload) => {
+                setPendingPlanCommessa(payload);
+                setSection('calendar');
+              }}
+            />
           )}
           {section === 'on_call' && <OnCallCalendarView />}
           {section === 'materials' && (

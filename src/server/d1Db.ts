@@ -26,6 +26,12 @@ import type {
   UsedMaterial,
   UserProfile,
   UserRole,
+  CommessaRecord,
+  CommessaStatoPortale,
+  CommessaSummaryRow,
+  OdlRecord,
+  OdlSummaryRow,
+  WorkOrder,
 } from '../types/siteHelpers.ts';
 
 export interface QueryResult<R = Record<string, unknown>> {
@@ -166,7 +172,7 @@ function createD1Pool(db: D1Database): D1Pool {
     async connect(): Promise<D1PoolClient> {
       return {
         query: executeQuery,
-        release() {},
+        release() { },
       };
     },
   };
@@ -185,14 +191,18 @@ export async function getReadyD1Pool(): Promise<D1Pool | null> {
 
 export const getReadyNeonPool = getReadyD1Pool;
 
+export function getRawD1Database(): D1Database | null {
+  return requestD1Storage.getStore()?.db ?? null;
+}
+
 function toTimestampObj(val: unknown): { seconds: number } | undefined {
   if (!val) return undefined;
   const ms =
     val instanceof Date
       ? val.getTime()
       : typeof val === 'string' || typeof val === 'number'
-      ? new Date(val).getTime()
-      : NaN;
+        ? new Date(val).getTime()
+        : NaN;
   if (Number.isNaN(ms)) return undefined;
   return { seconds: Math.floor(ms / 1000) };
 }
@@ -270,8 +280,8 @@ export function mapSettingsRow(row?: Record<string, unknown>): AppSettings {
   }
   const labels =
     rawLabels &&
-    typeof rawLabels === 'object' &&
-    !Array.isArray(rawLabels)
+      typeof rawLabels === 'object' &&
+      !Array.isArray(rawLabels)
       ? (rawLabels as Partial<Record<TaskColorId, string>>)
       : {};
   return {
@@ -323,6 +333,8 @@ export function mapTaskRow(row: Record<string, unknown>): Task {
     adminUids: asStringArray(row.admin_uids),
     adminEmails: asStringArray(row.admin_emails),
     altroReparto: Boolean(row.altro_reparto),
+    commessaMancante: Boolean(row.commessa_mancante),
+    workOrderId: String(row.work_order_id || ''),
     pendingAdminReview: Boolean(row.pending_admin_review),
     colorId: (String(row.color_id || 'peacock') || 'peacock') as TaskColorId,
     createdByRole: (row.created_by_role === 'technician'
@@ -750,4 +762,136 @@ export async function markEmailOutboxError(
      WHERE outbox_id = $1`,
     [outboxId, errorMsg.slice(0, 500)]
   );
+}
+
+export function mapOdlRow(row: Record<string, unknown>): OdlRecord {
+  const rawStato = String(row.stato_portale || 'in_corso');
+  const statoPortale: CommessaStatoPortale =
+    rawStato === 'da_pianificare' ||
+      rawStato === 'sospesa' ||
+      rawStato === 'chiusa'
+      ? rawStato
+      : 'in_corso';
+
+  return {
+    odlCode: String(row.odl_code || ''),
+    descrizione: String(row.descrizione || ''),
+    tipo: String(row.tipo || ''),
+    statoErp: String(row.stato_erp || ''),
+    garaAppalto: String(row.gara_appalto || ''),
+    ragioneSociale: String(row.ragione_sociale || ''),
+    tipologiaTecnica: String(row.tipologia_tecnica || ''),
+    settoreBusiness: String(row.settore_business || ''),
+    dataInizio: String(row.data_inizio || ''),
+    erpRowHash: String(row.erp_row_hash || ''),
+    lastXlsxSyncAt: row.last_xlsx_sync_at
+      ? String(row.last_xlsx_sync_at)
+      : undefined,
+    colorId: (String(row.color_id || 'peacock') || 'peacock') as TaskColorId,
+    statoPortale,
+  };
+}
+
+export function mapOdlSummaryRow(row: Record<string, unknown>): OdlSummaryRow {
+  return {
+    ...mapOdlRow(row),
+    commesseTotali: Number(row.commesse_totali || 0),
+    commesseRilasciate: Number(row.commesse_rilasciate || 0),
+    usciteTotali: Number(row.uscite_totali || 0),
+    personeUniche: Number(row.persone_uniche || 0),
+    oreUomoTotali: Number(row.ore_uomo_totali || 0),
+  };
+}
+
+export function mapCommessaRow(row: Record<string, unknown>): CommessaRecord {
+  const rawStato = String(row.stato_portale || 'da_pianificare');
+  const statoPortale: CommessaStatoPortale =
+    rawStato === 'in_corso' || rawStato === 'sospesa' || rawStato === 'chiusa'
+      ? rawStato
+      : 'da_pianificare';
+
+  const ownColor = String(row.color_id || 'peacock') || 'peacock';
+  const odlColor = String(row.odl_color_id || '');
+  const effectiveColor =
+    ownColor === 'peacock' && odlColor && odlColor !== 'peacock'
+      ? odlColor
+      : ownColor;
+
+  return {
+    commessaCode: String(row.commessa_code || ''),
+    odlCode: String(row.odl_code || ''),
+    descrizione: String(row.descrizione || ''),
+    garaAppalto: String(row.gara_appalto || ''),
+    ragioneSociale: String(row.ragione_sociale || ''),
+    statoErp: String(row.stato_erp || 'Rilasciata'),
+    assistenteNome: String(row.assistente_nome || ''),
+    dataInizio: String(row.data_inizio || ''),
+    erpRowHash: String(row.erp_row_hash || ''),
+    lastXlsxSyncAt: row.last_xlsx_sync_at
+      ? String(row.last_xlsx_sync_at)
+      : undefined,
+    statoPortale,
+    colorId: effectiveColor as TaskColorId,
+    noteAdmin: String(row.note_admin || ''),
+    ...(row.odl_descrizione !== undefined
+      ? { odlDescrizione: String(row.odl_descrizione || '') }
+      : {}),
+    ...(row.odl_tipo !== undefined ? { odlTipo: String(row.odl_tipo || '') } : {}),
+    ...(row.odl_settore_business !== undefined
+      ? { odlSettoreBusiness: String(row.odl_settore_business || '') }
+      : {}),
+    ...(row.odl_tipologia_tecnica !== undefined
+      ? { odlTipologiaTecnica: String(row.odl_tipologia_tecnica || '') }
+      : {}),
+    ...(odlColor ? { odlColorId: odlColor as TaskColorId } : {}),
+    ...(row.odl_stato_portale
+      ? { odlStatoPortale: String(row.odl_stato_portale) as CommessaStatoPortale }
+      : {}),
+  };
+}
+
+export function mapCommessaSummaryRow(
+  row: Record<string, unknown>
+): CommessaSummaryRow {
+  return {
+    ...mapCommessaRow(row),
+    usciteTotali: Number(row.uscite_totali || 0),
+    usciteCompletate: Number(row.uscite_completate || 0),
+    personeUniche: Number(row.persone_uniche || 0),
+    oreUomoTotali: Number(row.ore_uomo_totali || 0),
+    lavorazioniAperte: Number(row.wo_aperte || 0),
+    lavorazioniTotali: Number(row.wo_totali || 0),
+    materialiRigheCount: Number(row.mat_count || 0),
+    fotoCount: Number(row.photo_count || 0),
+    ultimaUscitaMs:
+      row.ultima_uscita_ms !== null && row.ultima_uscita_ms !== undefined
+        ? Number(row.ultima_uscita_ms)
+        : null,
+  };
+}
+
+export function mapWorkOrderRow(row: Record<string, unknown>): WorkOrder {
+  const rawStato = String(row.stato_admin || 'da_pianificare');
+  const statoAdmin: CommessaStatoPortale =
+    rawStato === 'in_corso' || rawStato === 'sospesa' || rawStato === 'chiusa'
+      ? rawStato
+      : 'da_pianificare';
+
+  return {
+    workOrderId: String(row.work_order_id || ''),
+    commessaCode: String(row.commessa_code || ''),
+    riferimentoTk: String(row.riferimento_tk || ''),
+    titolo: String(row.titolo || ''),
+    sitoSpecifico: String(row.sito_specifico || ''),
+    statoAdmin,
+    noteAdmin: String(row.note_admin || ''),
+    createdByUid: String(row.created_by_uid || ''),
+    ...(row.uscite_count !== undefined
+      ? { usciteCount: Number(row.uscite_count || 0) }
+      : {}),
+    ...(row.ore_uomo !== undefined ? { oreUomo: Number(row.ore_uomo || 0) } : {}),
+    ...(row.persone_uniche !== undefined
+      ? { personeUniche: Number(row.persone_uniche || 0) }
+      : {}),
+  };
 }

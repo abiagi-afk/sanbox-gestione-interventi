@@ -230,11 +230,14 @@ export function findOverlappingAbsencesForTech(
  * Formats a clean unboxed commessa label for tasks, handling `altroReparto` and `pendingAdminReview`.
  */
 export function formatTaskCommessaLabel(
-  task: Pick<Task, 'commessa' | 'altroReparto' | 'pendingAdminReview'>
+  task: Pick<Task, 'commessa' | 'altroReparto' | 'commessaMancante' | 'pendingAdminReview'>
 ): string {
   const clean = (task.commessa || '').trim();
   if (task.altroReparto) {
     return clean ? `Altro AT · ${clean}` : 'Altro AT';
+  }
+  if (task.commessaMancante && !clean) {
+    return 'Commessa mancante';
   }
   if (task.pendingAdminReview && !clean) {
     return 'Da revisionare';

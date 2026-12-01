@@ -241,6 +241,8 @@ export interface Task {
   adminUids: string[];
   adminEmails?: string[];
   altroReparto?: boolean;
+  commessaMancante?: boolean;
+  workOrderId?: string;
   pendingAdminReview?: boolean;
   colorId?: TaskColorId;
   createdByRole?: UserRole;
@@ -1115,19 +1117,19 @@ export function resolveOnCallSummaryForDate(
     const covStartMs =
       isMonday && !shift.startsAt0700
         ? new Date(
-            dayStart.getFullYear(),
-            dayStart.getMonth(),
-            dayStart.getDate(),
-            17,
-            0
-          ).getTime()
+          dayStart.getFullYear(),
+          dayStart.getMonth(),
+          dayStart.getDate(),
+          17,
+          0
+        ).getTime()
         : new Date(
-            dayStart.getFullYear(),
-            dayStart.getMonth(),
-            dayStart.getDate(),
-            7,
-            0
-          ).getTime();
+          dayStart.getFullYear(),
+          dayStart.getMonth(),
+          dayStart.getDate(),
+          7,
+          0
+        ).getTime();
     const covEndMs = new Date(
       dayStart.getFullYear(),
       dayStart.getMonth(),
@@ -1159,8 +1161,8 @@ export function resolveOnCallSummaryForDate(
     weekStartDate,
     startsAt0700: Boolean(
       tech.shift?.startsAt0700 ??
-        asst.shift?.startsAt0700 ??
-        isItalianPublicHolidayDate(weekStartDate)
+      asst.shift?.startsAt0700 ??
+      isItalianPublicHolidayDate(weekStartDate)
     ),
     techShift: tech.shift,
     techEffectiveName: tech.effectiveName,
@@ -1171,4 +1173,141 @@ export function resolveOnCallSummaryForDate(
     assistantIsSubstituted: asst.isSubstituted,
     assistantWeekOverridesCount: asst.weekOverridesCount,
   };
+}
+// ---------------------------------------------------------------------------
+// Portale Commesse, Ordini di Lavoro (ODL) e Lavorazioni Interne
+// ---------------------------------------------------------------------------
+export type CommessaStatoPortale =
+  | 'da_pianificare'
+  | 'in_corso'
+  | 'sospesa'
+  | 'chiusa';
+
+export const COMMESSA_STATI_PORTALE: readonly CommessaStatoPortale[] = [
+  'da_pianificare',
+  'in_corso',
+  'sospesa',
+  'chiusa',
+] as const;
+
+export const COMMESSA_STATO_PORTALE_LABELS: Record<CommessaStatoPortale, string> = {
+  da_pianificare: 'Da pianificare',
+  in_corso: 'In corso',
+  sospesa: 'Sospesa',
+  chiusa: 'Chiusa',
+};
+
+export interface OdlRecord {
+  odlCode: string;
+  descrizione: string;
+  tipo: string;
+  statoErp: string;
+  garaAppalto: string;
+  ragioneSociale: string;
+  tipologiaTecnica: string;
+  settoreBusiness: string;
+  dataInizio: string;
+  erpRowHash: string;
+  lastXlsxSyncAt?: string;
+  colorId?: TaskColorId;
+  statoPortale?: CommessaStatoPortale;
+}
+
+export interface OdlSummaryRow extends OdlRecord {
+  commesseTotali: number;
+  commesseRilasciate: number;
+  usciteTotali: number;
+  personeUniche: number;
+  oreUomoTotali: number;
+}
+
+export interface CommessaRecord {
+  commessaCode: string;
+  odlCode: string;
+  descrizione: string;
+  garaAppalto: string;
+  ragioneSociale: string;
+  statoErp: string;
+  assistenteNome: string;
+  dataInizio: string;
+  erpRowHash: string;
+  lastXlsxSyncAt?: string;
+  // Campi di regia Admin (mai sovrascritti dall'XLSX)
+  statoPortale: CommessaStatoPortale;
+  colorId: TaskColorId;
+  noteAdmin: string;
+  // Arricchiti via LEFT JOIN con site_odl
+  odlDescrizione?: string;
+  odlTipo?: string;
+  odlSettoreBusiness?: string;
+  odlTipologiaTecnica?: string;
+  odlColorId?: TaskColorId;
+  odlStatoPortale?: CommessaStatoPortale;
+}
+
+export interface CommessaSummaryRow extends CommessaRecord {
+  usciteTotali: number;
+  usciteCompletate: number;
+  personeUniche: number;
+  oreUomoTotali: number;
+  lavorazioniAperte: number;
+  lavorazioniTotali: number;
+  materialiRigheCount: number;
+  fotoCount: number;
+  ultimaUscitaMs: number | null;
+}
+
+export interface WorkOrder {
+  workOrderId: string;
+  commessaCode: string;
+  riferimentoTk: string;
+  titolo: string;
+  sitoSpecifico: string;
+  statoAdmin: CommessaStatoPortale;
+  noteAdmin: string;
+  createdByUid?: string;
+  usciteCount?: number;
+  oreUomo?: number;
+  personeUniche?: number;
+}
+
+export interface CommessaFilterOptions {
+  committenti: string[];
+  gare: string[];
+  odlCodes: string[];
+  assistenti: string[];
+  statiErp: string[];
+  odlTipi: string[];
+  settoriBusiness: string[];
+  statiPortale?: CommessaStatoPortale[];
+}
+
+export interface CommessaTechBreakdown {
+  technicianKey: string;
+  technicianName: string;
+  technicianEmail: string;
+  usciteCount: number;
+  oreTotali: number;
+}
+
+export interface CommessaMonthlyHours {
+  monthKey: string; // YYYY-MM
+  usciteCount: number;
+  oreUomo: number;
+}
+
+export interface CommessaDetailPayload {
+  commessa: CommessaSummaryRow;
+  workOrders: WorkOrder[];
+  techBreakdown: CommessaTechBreakdown[];
+  monthlyHours: CommessaMonthlyHours[];
+  tasks: Task[];
+  assignments: Assignment[];
+  usedMaterials: UsedMaterial[];
+  photos: InterventionPhoto[];
+}
+export interface CommesseCatalogPayload {
+  commesse: CommessaSummaryRow[];
+  odl: OdlSummaryRow[];
+  fetchedAtMs: number;
 }

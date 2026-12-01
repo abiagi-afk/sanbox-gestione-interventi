@@ -61,6 +61,8 @@ import {
   mapUserRow,
 } from './d1Db.ts';
 
+import { createCommesseRouter } from './commesseRouter.ts';
+
 export interface VerifiedServerUser {
   uid: string;
   email: string;
@@ -309,9 +311,9 @@ function computeSquadTransitionServer(params: {
     const slotNote =
       slot.taskSlotIdx >= 0
         ? clampStr(
-            freshTask?.assignedNotes?.[slot.taskSlotIdx] || '',
-            VALIDATION_LIMITS.NOTE_MAX_LEN
-          )
+          freshTask?.assignedNotes?.[slot.taskSlotIdx] || '',
+          VALIDATION_LIMITS.NOTE_MAX_LEN
+        )
         : '';
     const sibNote = sib
       ? clampStr(sib.noteTecnico || '', VALIDATION_LIMITS.NOTE_MAX_LEN)
@@ -360,17 +362,17 @@ function computeSquadTransitionServer(params: {
 
   const authoritativeTask: Task | undefined = freshTask
     ? {
-        ...freshTask,
-        statoPrevalente: newTaskStatus,
-        assignedStatuses:
-          nextAssignedStatuses.length > 0
-            ? nextAssignedStatuses
-            : freshTask.assignedStatuses,
-        assignedNotes:
-          nextAssignedNotes.length > 0
-            ? nextAssignedNotes
-            : freshTask.assignedNotes,
-      }
+      ...freshTask,
+      statoPrevalente: newTaskStatus,
+      assignedStatuses:
+        nextAssignedStatuses.length > 0
+          ? nextAssignedStatuses
+          : freshTask.assignedStatuses,
+      assignedNotes:
+        nextAssignedNotes.length > 0
+          ? nextAssignedNotes
+          : freshTask.assignedNotes,
+    }
     : undefined;
 
   const completedCount = statusesForPrevalent.filter(
@@ -468,93 +470,93 @@ export function createDataRouter(params: {
   // ---------------------------------------------------------------------------
   // Database Connection Status (Zero secrets exposed)
   // ---------------------------------------------------------------------------
-router.get('/status', async (req, res) => {
-  try {
-    const pool = await getReadyD1Pool();
-    if (!pool) {
-      res.json({
-        configured: false,
-        connected: false,
-        hostHint: 'Cloudflare D1 (binding DB mancante)',
-      });
-      return;
-    }
-    await pool.query('SELECT 1');
+  router.get('/status', async (req, res) => {
+    try {
+      const pool = await getReadyD1Pool();
+      if (!pool) {
+        res.json({
+          configured: false,
+          connected: false,
+          hostHint: 'Cloudflare D1 (binding DB mancante)',
+        });
+        return;
+      }
+      await pool.query('SELECT 1');
 
-    let counts:
-      | {
+      let counts:
+        | {
           directory: number;
           articles: number;
           tasks: number;
           assignments: number;
         }
-      | undefined;
+        | undefined;
 
-    const verified = await verifyBearerToken(req.headers.authorization);
-    if (verified) {
-      const countRes = await pool.query(`
+      const verified = await verifyBearerToken(req.headers.authorization);
+      if (verified) {
+        const countRes = await pool.query(`
         SELECT
           (SELECT COUNT(*) FROM site_directory) AS directory_count,
           (SELECT COUNT(*) FROM site_articles) AS articles_count,
           (SELECT COUNT(*) FROM site_tasks) AS tasks_count,
           (SELECT COUNT(*) FROM site_assignments) AS assignments_count
       `);
-      const r = countRes.rows[0] || {};
-      counts = {
-        directory: Number(r.directory_count || 0),
-        articles: Number(r.articles_count || 0),
-        tasks: Number(r.tasks_count || 0),
-        assignments: Number(r.assignments_count || 0),
-      };
+        const r = countRes.rows[0] || {};
+        counts = {
+          directory: Number(r.directory_count || 0),
+          articles: Number(r.articles_count || 0),
+          tasks: Number(r.tasks_count || 0),
+          assignments: Number(r.assignments_count || 0),
+        };
+      }
+
+      res.json({
+        configured: true,
+        connected: true,
+        hostHint: 'Cloudflare D1 (SQLite Edge)',
+        ...(counts ? { counts } : {}),
+      });
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      res.status(200).json({
+        configured: true,
+        connected: false,
+        hostHint: 'Cloudflare D1 (SQLite Edge)',
+        code: 'NEON_CONNECTION_ERROR',
+        error: `Errore database Cloudflare D1: ${rawMsg}`,
+      });
     }
+  });
 
-    res.json({
-      configured: true,
-      connected: true,
-      hostHint: 'Cloudflare D1 (SQLite Edge)',
-      ...(counts ? { counts } : {}),
-    });
-  } catch (err: unknown) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    res.status(200).json({
-      configured: true,
-      connected: false,
-      hostHint: 'Cloudflare D1 (SQLite Edge)',
-      code: 'NEON_CONNECTION_ERROR',
-      error: `Errore database Cloudflare D1: ${rawMsg}`,
-    });
-  }
-});
-
-async function requireAuthAndDb(
-  req: AdaptedRequest,
-  res: AdaptedResponse
-): Promise<{ pool: Pool; user: VerifiedServerUser } | null> {
-  const verified = await verifyBearerToken(req.headers.authorization);
-  if (!verified) {
-    res.status(401).json({ error: 'Autenticazione Google richiesta.' });
-    return null;
-  }
-  try {
-    const pool = await getReadyD1Pool();
-    if (!pool) {
+  async function requireAuthAndDb(
+    req: AdaptedRequest,
+    res: AdaptedResponse
+  ): Promise<{ pool: Pool; user: VerifiedServerUser } | null> {
+    const verified = await verifyBearerToken(req.headers.authorization);
+    if (!verified) {
+      res.status(401).json({ error: 'Autenticazione Google richiesta.' });
+      return null;
+    }
+    try {
+      const pool = await getReadyD1Pool();
+      if (!pool) {
+        res.status(500).json({
+          code: 'NEON_NOT_CONFIGURED',
+          error:
+            'Database Cloudflare D1 non collegato (aggiungi binding D1 con nome variabile DB su Cloudflare).',
+        });
+        return null;
+      }
+      return { pool, user: verified.user };
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
       res.status(500).json({
-        code: 'NEON_NOT_CONFIGURED',
-        error:
-          'Database Cloudflare D1 non collegato (aggiungi binding D1 con nome variabile DB su Cloudflare).',
+        code: 'NEON_CONNECTION_ERROR',
+        error: `Errore connessione Cloudflare D1: ${rawMsg}`,
       });
       return null;
     }
-    return { pool, user: verified.user };
-  } catch (err: unknown) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    res.status(500).json({
-      code: 'NEON_CONNECTION_ERROR',
-      error: `Errore connessione Cloudflare D1: ${rawMsg}`,
-    });
-    return null;
   }
-}
 
   // ---------------------------------------------------------------------------
   // 1. User Bootstrap & Directory Linking
@@ -677,8 +679,8 @@ async function requireAuthAndDb(
       // Backfill technician_uid on any unassigned rows matching this user's corporate aliases
       const updatedDirectory = directoryChanged
         ? (await client.query(`SELECT * FROM site_directory`)).rows.map(
-            mapDirectoryRow
-          )
+          mapDirectoryRow
+        )
         : allDirectory;
 
       const openAsgRes = await client.query(
@@ -731,28 +733,28 @@ async function requireAuthAndDb(
         const existingUser = mapUserRow(userSnap.rows[0]);
         const targetNome = directoryEntry
           ? clampStr(
-              directoryEntry.nome,
-              VALIDATION_LIMITS.NAME_MAX_LEN,
-              existingUser.nome
-            )
+            directoryEntry.nome,
+            VALIDATION_LIMITS.NAME_MAX_LEN,
+            existingUser.nome
+          )
           : existingUser.nome;
         const targetCognome = directoryEntry
           ? clampStr(
-              directoryEntry.cognome,
-              VALIDATION_LIMITS.NAME_MAX_LEN,
-              existingUser.cognome
-            )
+            directoryEntry.cognome,
+            VALIDATION_LIMITS.NAME_MAX_LEN,
+            existingUser.cognome
+          )
           : existingUser.cognome;
         const targetRole: UserRole = isEffectiveAdmin
           ? 'admin'
           : directoryEntry
-          ? directoryEntry.role
-          : existingUser.role;
+            ? directoryEntry.role
+            : existingUser.role;
         const targetActive = isEffectiveAdmin
           ? true
           : directoryEntry
-          ? directoryEntry.active
-          : existingUser.active;
+            ? directoryEntry.active
+            : existingUser.active;
         const targetDirId =
           resolvedDirectoryMemberId || existingUser.directoryMemberId || '';
 
@@ -800,8 +802,8 @@ async function requireAuthAndDb(
     }
   });
 
-async function queryWorkspaceVersion(pool: Pool): Promise<string> {
-  const versionRes = await pool.query(`
+  async function queryWorkspaceVersion(pool: Pool): Promise<string> {
+    const versionRes = await pool.query(`
     SELECT (
       MAX(
         COALESCE((SELECT MAX(updated_at) FROM site_tasks), '1970-01-01T00:00:00.000Z'),
@@ -828,9 +830,9 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       ) AS TEXT)
     ) AS version
   `);
-  const row = versionRes.rows[0] as { version?: string } | undefined;
-  return String(row?.version || '');
-}
+    const row = versionRes.rows[0] as { version?: string } | undefined;
+    return String(row?.version || '');
+  }
 
   // ---------------------------------------------------------------------------
   // 1b. Lightweight Workspace Version Check (prevents redundant full snapshots)
@@ -1706,6 +1708,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       VALIDATION_LIMITS.ID_MAX_LEN
     );
     const isAltroReparto = Boolean(body.altroReparto);
+    const isCommessaMancante = Boolean(body.commessaMancante) && !isAltroReparto;
+    const workOrderId = clampStr(body.workOrderId, VALIDATION_LIMITS.ID_MAX_LEN);
     const commessa = clampStr(
       String(body.commessa || '').toUpperCase(),
       VALIDATION_LIMITS.COMMESSA_MAX_LEN
@@ -1719,10 +1723,10 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       res.status(400).json({ error: 'La Descrizione Lavoro è obbligatoria.' });
       return;
     }
-    if (!isAltroReparto && !commessa) {
+    if (!isAltroReparto && !isCommessaMancante && !commessa) {
       res.status(400).json({
         error:
-          'Il codice Commessa è obbligatorio (oppure attiva "Lavorazione altro AT").',
+          'Il codice Commessa è obbligatorio (oppure attiva "Commessa mancante" o "Lavorazione altro AT").',
       });
       return;
     }
@@ -1756,7 +1760,7 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
         const matchedMember = findStaffMemberByAnyEmail(em, directory);
         const candDeliv = normalizeEmail(
           a?.deliverableEmail ||
-            (matchedMember ? getDeliverableEmail(matchedMember) : em)
+          (matchedMember ? getDeliverableEmail(matchedMember) : em)
         );
         uniqueAssigneesMap.set(canonKey, {
           email: em,
@@ -1764,11 +1768,11 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           linkedUid: String(a?.linkedUid || matchedMember?.linkedUid || ''),
           deliverableEmail:
             VALIDATION_LIMITS.EMAIL_PATTERN.test(candDeliv) &&
-            !isLoginOnlyIdEmail(candDeliv)
+              !isLoginOnlyIdEmail(candDeliv)
               ? candDeliv
               : !isLoginOnlyIdEmail(em)
-              ? em
-              : '',
+                ? em
+                : '',
         });
       }
     }
@@ -1807,7 +1811,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
 
     const inizioFormatted = inizioDate.toISOString();
     const fineFormatted = fineDate.toISOString();
-    const codePrefix = commessa || 'ALTRO_AT';
+    const effectiveCommessaMancante = isCommessaMancante && !commessa;
+    const codePrefix = commessa || (isAltroReparto ? 'ALTRO_AT' : 'NO_COMM');
 
     const client = await pool.connect();
     try {
@@ -1816,12 +1821,12 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       if (!existingTaskId) {
         const countRes = commessa
           ? await client.query(
-              `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE UPPER(commessa) = $1`,
-              [commessa]
-            )
+            `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE UPPER(commessa) = $1`,
+            [commessa]
+          )
           : await client.query(
-              `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE altro_reparto = TRUE AND commessa = ''`
-            );
+            `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE altro_reparto = TRUE AND commessa = ''`
+          );
         const sameGroupCount = Number(countRes.rows[0]?.cnt || 0);
         const seq = String(sameGroupCount + 1).padStart(3, '0');
         const taskCode = clampStr(
@@ -1831,11 +1836,11 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
         const taskId = makeSafeId('task');
         const resolvedColorId: TaskColorId =
           body.colorId &&
-          (TASK_COLOR_IDS as readonly string[]).includes(String(body.colorId))
+            (TASK_COLOR_IDS as readonly string[]).includes(String(body.colorId))
             ? (body.colorId as TaskColorId)
             : isAltroReparto
-            ? 'lavender'
-            : 'peacock';
+              ? 'lavender'
+              : 'peacock';
 
         const initialStatuses: AssignmentStatus[] = cleanAssignees.map(
           () => 'Assegnato'
@@ -1848,9 +1853,9 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
              (task_id, task_code, commessa, descrizione, inizio, inizio_ms, fine, fine_ms,
               stato_prevalente, assigned_emails, assigned_acl_emails, assigned_names,
               assigned_deliverable_emails, assigned_statuses, assigned_notes,
-              admin_uids, admin_emails, altro_reparto, pending_admin_review,
-              color_id, created_by_role, created_by_uid, created_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb,$17::jsonb,$18,FALSE,$19,'admin',$20,NOW(),NOW())`,
+              admin_uids, admin_emails, altro_reparto, commessa_mancante, work_order_id,
+              pending_admin_review, color_id, created_by_role, created_by_uid, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb,$17::jsonb,$18,$19,$20,FALSE,$21,'admin',$22,NOW(),NOW())`,
           [
             taskId,
             taskCode,
@@ -1870,6 +1875,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
             JSON.stringify(boundedAdmins),
             JSON.stringify(boundedAdminEmails),
             isAltroReparto,
+            effectiveCommessaMancante,
+            workOrderId,
             resolvedColorId,
             user.uid,
           ]
@@ -1920,6 +1927,15 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           );
         }
 
+        if (commessa && !isAltroReparto) {
+          await client.query(
+            `INSERT OR IGNORE INTO site_commesse
+               (commessa_code, stato_erp, stato_portale, created_by_uid, created_at, updated_at)
+             VALUES ($1, 'Rilasciata', 'in_corso', $2, NOW(), NOW())`,
+            [commessa, user.uid]
+          );
+        }
+
         await client.query('COMMIT');
         broadcastSync(['tasks', 'assignments'], user.uid);
         res.json({ taskId, becameCompleted: false });
@@ -1942,14 +1958,14 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
 
         const resolvedColorId: TaskColorId =
           body.colorId &&
-          (TASK_COLOR_IDS as readonly string[]).includes(String(body.colorId))
+            (TASK_COLOR_IDS as readonly string[]).includes(String(body.colorId))
             ? (body.colorId as TaskColorId)
             : t.colorId &&
               (TASK_COLOR_IDS as readonly string[]).includes(t.colorId)
-            ? t.colorId
-            : isAltroReparto
-            ? 'lavender'
-            : 'peacock';
+              ? t.colorId
+              : isAltroReparto
+                ? 'lavender'
+                : 'peacock';
 
         const existingByCanon = new Map<string, Assignment>();
         for (const asg of existingTaskAssignments) {
@@ -1974,16 +1990,16 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
             prev
               ? prev.stato
               : prevTaskIdx >= 0 && t.assignedStatuses?.[prevTaskIdx]
-              ? t.assignedStatuses[prevTaskIdx]
-              : 'Assegnato'
+                ? t.assignedStatuses[prevTaskIdx]
+                : 'Assegnato'
           );
           resultingNotes.push(
             clampStr(
               prev
                 ? prev.noteTecnico
                 : prevTaskIdx >= 0
-                ? t.assignedNotes?.[prevTaskIdx] || ''
-                : '',
+                  ? t.assignedNotes?.[prevTaskIdx] || ''
+                  : '',
               VALIDATION_LIMITS.NOTE_MAX_LEN
             )
           );
@@ -1994,12 +2010,12 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
         if (t.createdByRole !== 'technician' && t.commessa !== commessa) {
           const countRes = commessa
             ? await client.query(
-                `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE UPPER(commessa) = $1`,
-                [commessa]
-              )
+              `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE UPPER(commessa) = $1`,
+              [commessa]
+            )
             : await client.query(
-                `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE altro_reparto = TRUE AND commessa = ''`
-              );
+              `SELECT COUNT(*)::int AS cnt FROM site_tasks WHERE altro_reparto = TRUE AND commessa = ''`
+            );
           const cnt = Number(countRes.rows[0]?.cnt || 0);
           taskCode = clampStr(
             `T_${codePrefix}_${String(cnt + 1).padStart(3, '0')}`,
@@ -2008,7 +2024,10 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
         }
 
         const nextPendingReview =
-          Boolean(t.pendingAdminReview) && !commessa && !isAltroReparto;
+          Boolean(t.pendingAdminReview) &&
+          !commessa &&
+          !isAltroReparto &&
+          !effectiveCommessaMancante;
 
         await client.query(
           `UPDATE site_tasks
@@ -2029,8 +2048,10 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
                admin_uids = $16::jsonb,
                admin_emails = $17::jsonb,
                altro_reparto = $18,
-               pending_admin_review = $19,
-               color_id = $20,
+               commessa_mancante = $19,
+               work_order_id = $20,
+               pending_admin_review = $21,
+               color_id = $22,
                updated_at = NOW()
            WHERE task_id = $1`,
           [
@@ -2052,6 +2073,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
             JSON.stringify(boundedAdmins),
             JSON.stringify(boundedAdminEmails),
             isAltroReparto,
+            effectiveCommessaMancante,
+            workOrderId,
             nextPendingReview,
             resolvedColorId,
           ]
@@ -2188,6 +2211,15 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           ]
         );
 
+        if (commessa && !isAltroReparto) {
+          await client.query(
+            `INSERT OR IGNORE INTO site_commesse
+               (commessa_code, stato_erp, stato_portale, created_by_uid, created_at, updated_at)
+             VALUES ($1, 'Rilasciata', 'in_corso', $2, NOW(), NOW())`,
+            [commessa, user.uid]
+          );
+        }
+
         await client.query('COMMIT');
         broadcastSync(
           ['tasks', 'assignments', 'materials', 'photos'],
@@ -2300,20 +2332,20 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
     const matchedMember = findStaffMemberByAnyEmail(cleanEmail, directory);
     const rawDeliverable = normalizeEmail(
       body.technicianDeliverableEmail ||
-        (matchedMember ? getDeliverableEmail(matchedMember) : cleanEmail)
+      (matchedMember ? getDeliverableEmail(matchedMember) : cleanEmail)
     );
     const cleanDeliverableEmail =
       VALIDATION_LIMITS.EMAIL_PATTERN.test(rawDeliverable) &&
-      !isLoginOnlyIdEmail(rawDeliverable)
+        !isLoginOnlyIdEmail(rawDeliverable)
         ? rawDeliverable
         : !isLoginOnlyIdEmail(cleanEmail)
-        ? cleanEmail
-        : '';
+          ? cleanEmail
+          : '';
     const cleanName = clampStr(
       body.technicianFullName ||
-        (matchedMember
-          ? `${matchedMember.nome} ${matchedMember.cognome}`
-          : cleanEmail),
+      (matchedMember
+        ? `${matchedMember.nome} ${matchedMember.cognome}`
+        : cleanEmail),
       VALIDATION_LIMITS.FULL_NAME_MAX_LEN,
       cleanEmail
     );
@@ -2503,7 +2535,7 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
         const matchedMember = findStaffMemberByAnyEmail(em, directory);
         const candDeliv = normalizeEmail(
           a?.deliverableEmail ||
-            (matchedMember ? getDeliverableEmail(matchedMember) : em)
+          (matchedMember ? getDeliverableEmail(matchedMember) : em)
         );
         uniqueAssigneesMap.set(canonKey, {
           email: em,
@@ -2511,11 +2543,11 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           linkedUid: String(a?.linkedUid || matchedMember?.linkedUid || ''),
           deliverableEmail:
             VALIDATION_LIMITS.EMAIL_PATTERN.test(candDeliv) &&
-            !isLoginOnlyIdEmail(candDeliv)
+              !isLoginOnlyIdEmail(candDeliv)
               ? candDeliv
               : !isLoginOnlyIdEmail(em)
-              ? em
-              : '',
+                ? em
+                : '',
         });
       }
     }
@@ -2591,7 +2623,7 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
 
       const statusForAddedColleague: AssignmentStatus =
         task.statoPrevalente === 'Completato' &&
-        body.markAddedColleaguesCompleted !== false
+          body.markAddedColleaguesCompleted !== false
           ? 'Completato'
           : 'Preso in Carico';
 
@@ -2610,12 +2642,12 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       const fineFormatted = fineDate.toISOString();
       const resolvedReviewColorId: TaskColorId =
         body.colorId &&
-        (TASK_COLOR_IDS as readonly string[]).includes(String(body.colorId))
+          (TASK_COLOR_IDS as readonly string[]).includes(String(body.colorId))
           ? (body.colorId as TaskColorId)
           : task.colorId &&
             (TASK_COLOR_IDS as readonly string[]).includes(task.colorId)
-          ? task.colorId
-          : 'peacock';
+            ? task.colorId
+            : 'peacock';
 
       await client.query(
         `UPDATE site_tasks
@@ -2959,8 +2991,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
             newStatus === 'Completato'
               ? 'Completato'
               : newStatus === 'Preso in Carico'
-              ? 'Preso in Carico'
-              : 'Assegnato';
+                ? 'Preso in Carico'
+                : 'Assegnato';
           await client.query(
             `UPDATE site_tasks
              SET stato_prevalente = $2,
@@ -2979,17 +3011,17 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           newStatus === 'Completato'
             ? 'Completato'
             : newStatus === 'Preso in Carico'
-            ? 'Preso in Carico'
-            : 'Assegnato';
+              ? 'Preso in Carico'
+              : 'Assegnato';
 
         const nextNoteByCanon = new Map<string, string>();
         for (const asg of activeAsgs) {
           const nextNote = trimmedAdminNote
             ? asg.noteTecnico.trim()
               ? `${asg.noteTecnico.trim()}\n[Admin]: ${trimmedAdminNote}`.slice(
-                  0,
-                  VALIDATION_LIMITS.NOTE_MAX_LEN
-                )
+                0,
+                VALIDATION_LIMITS.NOTE_MAX_LEN
+              )
               : trimmedAdminNote
             : asg.noteTecnico;
 
@@ -3013,8 +3045,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           const canon = canonicalTechnicianKey(em, directory);
           return clampStr(
             (canon ? nextNoteByCanon.get(canon) : undefined) ??
-              task.assignedNotes?.[idx] ??
-              '',
+            task.assignedNotes?.[idx] ??
+            '',
             VALIDATION_LIMITS.NOTE_MAX_LEN
           );
         });
@@ -3084,8 +3116,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
     const isAltroReparto = Boolean(req.body?.isAltroReparto);
     const exemptCommesse = Array.isArray(req.body?.exemptCommesse)
       ? req.body.exemptCommesse.map((c: unknown) =>
-          String(c || '').trim().toUpperCase()
-        )
+        String(c || '').trim().toUpperCase()
+      )
       : [];
 
     if (
@@ -3132,7 +3164,7 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           (a) =>
             (targetCanon &&
               canonicalTechnicianKey(a.technicianEmail, directory) ===
-                targetCanon) ||
+              targetCanon) ||
             (!isAdmin && Boolean(user.uid) && a.technicianUid === user.uid)
         );
 
@@ -3155,10 +3187,10 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
           if (isAdmin || callerAssigned) {
             const targetEmail = normalizeEmail(
               fallbackTechEmail ||
-                parentTask.assignedEmails.find((em) =>
-                  areSameTechnicianEmails(em, user.email, directory)
-                ) ||
-                user.email
+              parentTask.assignedEmails.find((em) =>
+                areSameTechnicianEmails(em, user.email, directory)
+              ) ||
+              user.email
             );
             const matchedStaff = findStaffMemberByAnyEmail(
               targetEmail,
@@ -3166,9 +3198,9 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
             );
             const targetName = clampStr(
               fallbackTechName ||
-                (matchedStaff
-                  ? `${matchedStaff.nome} ${matchedStaff.cognome}`.trim()
-                  : targetEmail),
+              (matchedStaff
+                ? `${matchedStaff.nome} ${matchedStaff.cognome}`.trim()
+                : targetEmail),
               VALIDATION_LIMITS.FULL_NAME_MAX_LEN,
               targetEmail
             );
@@ -3186,27 +3218,27 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
             );
             const repairedSquadEmails =
               parentTask.assignedAclEmails &&
-              parentTask.assignedAclEmails.length > 0
+                parentTask.assignedAclEmails.length > 0
                 ? parentTask.assignedAclEmails
                 : expandSquadAclEmails(
-                    [...parentTask.assignedEmails, targetEmail],
-                    directory
-                  );
+                  [...parentTask.assignedEmails, targetEmail],
+                  directory
+                );
             const repairedSquadNames =
               parentTask.assignedNames.length > 0
                 ? parentTask.assignedNames
                 : [targetName];
             const repairedDeliverables =
               parentTask.assignedDeliverableEmails &&
-              parentTask.assignedDeliverableEmails.length > 0
+                parentTask.assignedDeliverableEmails.length > 0
                 ? parentTask.assignedDeliverableEmails
                 : [
-                    matchedStaff
-                      ? getDeliverableEmail(matchedStaff)
-                      : isLoginOnlyIdEmail(targetEmail)
+                  matchedStaff
+                    ? getDeliverableEmail(matchedStaff)
+                    : isLoginOnlyIdEmail(targetEmail)
                       ? ''
                       : targetEmail,
-                  ].filter(Boolean);
+                ].filter(Boolean);
 
             const insertedRes = await client.query(
               `INSERT INTO site_assignments
@@ -3411,8 +3443,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
     const rawSquad: string[] = Array.isArray(body.squadEmails)
       ? body.squadEmails.map(String)
       : Array.isArray(asg.squadEmails)
-      ? asg.squadEmails.map(String)
-      : [String(asg.technicianEmail || user.email)];
+        ? asg.squadEmails.map(String)
+        : [String(asg.technicianEmail || user.email)];
 
     const squadEmails = expandSquadAclEmails([...rawSquad, techEmail], directory);
     const adminUids = Array.isArray(asg.adminUids)
@@ -3607,8 +3639,8 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
     const rawSquad: string[] = Array.isArray(body.squadEmails)
       ? body.squadEmails.map(String)
       : Array.isArray(asg.squadEmails)
-      ? asg.squadEmails.map(String)
-      : [techEmail];
+        ? asg.squadEmails.map(String)
+        : [techEmail];
     const squadEmails = expandSquadAclEmails([...rawSquad, techEmail], directory);
     const adminUids = Array.isArray(asg.adminUids)
       ? asg.adminUids.map(String).slice(0, VALIDATION_LIMITS.MAX_BOUNDED_ARRAY)
@@ -4049,7 +4081,7 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       });
     }
   });
-// ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
   // 10b. On-Call Schedule & Substitutions (Reperibilità)
   // ---------------------------------------------------------------------------
   router.post('/on-call/shifts/upsert', async (req, res) => {
@@ -4457,7 +4489,7 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
       res.status(400).json({ error: 'Selezionare un sostituto valido.' });
       return;
     }
-    
+
     if (shiftRow.group === 'coordinators') {
       const subMemberCheck = findStaffMemberByAnyEmail(subEmail, directory);
       if (!subMemberCheck || !isEligibleForOnCallGroup(subMemberCheck, 'coordinators')) {
@@ -5092,5 +5124,6 @@ async function queryWorkspaceVersion(pool: Pool): Promise<string> {
     }
   });
 
+  honoRouter.route('/', createCommesseRouter({ verifyBearerToken }));
   return honoRouter;
 }

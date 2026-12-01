@@ -33,6 +33,7 @@ import {
   addUsedMaterialToAssignment,
   adminUpdateEntireTaskStatus,
   deleteTaskCascade,
+  fetchWorkOrdersByCommessa,
   recordInterventionPhoto,
   removeInterventionPhoto,
   removeUsedMaterial,
@@ -80,6 +81,7 @@ import {
   AssignmentStatus,
   BOOTSTRAPPED_ADMIN_EMAILS,
   canonicalTechnicianKey,
+  CommessaRecord,
   DEFAULT_DRIVE_SHARED_FOLDER_ID,
   DEFAULT_TASK_COLOR_ID,
   extractDriveFolderId,
@@ -93,6 +95,7 @@ import {
   Task,
   TaskColorId,
   TaskStatus,
+  WorkOrder,
 } from '../../types/domain';
 import {
   collectImpactedWeekCodes,
@@ -114,9 +117,13 @@ import {
 } from '../AdminTaskReviewModal';
 import { TaskColorPicker } from '../TaskColorPicker';
 import { OnCallDayModal } from '../OnCallDayModal';
+import { CommessaPickerModal } from './CommessaPickerModal';
+import type { PlanTaskFromCommessaPayload } from './AdminCommesseView';
 
 interface AdminCalendarTasksViewProps {
   onOpenEmailModal: (draft: EmailDraftConfig) => void;
+  pendingPlanCommessa?: PlanTaskFromCommessaPayload | null;
+  onConsumePendingPlanCommessa?: () => void;
 }
 
 type CalendarDisplayMode = 'week' | 'day' | 'month' | 'list';
@@ -132,7 +139,12 @@ interface DraftCreateSlot {
   colKey: string;
   dayMs: number;
 }
-type StatusFilterMode = 'ALL' | 'PENDING_REVIEW' | TaskStatus;
+type StatusFilterMode =
+  | 'ALL'
+  | 'PENDING_REVIEW'
+  | 'MISSING_COMMESSA'
+  | TaskStatus;
+
 type KpiQueueFilter =
   | 'ALL'
   | 'TODAY'
@@ -398,6 +410,8 @@ function layoutColumnVerticalItems(
 
 export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
   onOpenEmailModal,
+  pendingPlanCommessa,
+  onConsumePendingPlanCommessa,
 }) => {
   const {
     profile,
@@ -551,6 +565,36 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
   );
   const [commessa, setCommessa] = useState('');
   const [altroReparto, setAltroReparto] = useState(false);
+
+  const [commessaMancante, setCommessaMancante] = useState(false);
+  const [workOrderId, setWorkOrderId] = useState('');
+  const [availableWorkOrders, setAvailableWorkOrders] = useState<WorkOrder[]>(
+    []
+  );
+  const [commessaPickerOpen, setCommessaPickerOpen] = useState(false);
+  const [selectedCommessaMeta, setSelectedCommessaMeta] =
+    useState<CommessaRecord | null>(null);
+  useEffect(() => {
+    const cleanCode = commessa.trim().toUpperCase();
+    if (!taskModalOpen || !cleanCode || altroReparto || commessaMancante) {
+      setAvailableWorkOrders([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      fetchWorkOrdersByCommessa(cleanCode)
+        .then((items) => {
+          if (!cancelled) setAvailableWorkOrders(items);
+        })
+        .catch(() => {
+          if (!cancelled) setAvailableWorkOrders([]);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [taskModalOpen, commessa, altroReparto, commessaMancante]);
   const [taskColorId, setTaskColorId] =
     useState<TaskColorId>(DEFAULT_TASK_COLOR_ID);
   const [descrizione, setDescrizione] = useState('');
@@ -889,11 +933,23 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
     };
   }, [activeTechnicians, tasks, absences, inspectedDayMs, directory]);
 
+  const missingCommessaCount = useMemo(
+    () =>
+      tasks.filter(
+        (t) => Boolean(t.commessaMancante) && !t.commessa.trim() && !t.altroReparto
+      ).length,
+    [tasks]
+  );
+
   const filteredTasks = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return tasks.filter((t) => {
       if (statusFilter === 'PENDING_REVIEW') {
         if (!t.pendingAdminReview) return false;
+      } else if (statusFilter === 'MISSING_COMMESSA') {
+        if (!t.commessaMancante || t.commessa.trim() || t.altroReparto) {
+          return false;
+        }
       } else if (
         statusFilter !== 'ALL' &&
         t.statoPrevalente !== statusFilter
@@ -1033,6 +1089,7 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
       forceOverride?: boolean;
       anchorRect?: FloatingAnchorRect | null;
       draftSlot?: DraftCreateSlot | null;
+      prefill?: PlanTaskFromCommessaPayload;
     }) => {
       let sMs = options?.startMs;
       let eMs = options?.endMs;
@@ -1106,10 +1163,13 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
       setSelectedTaskId(null);
       setEditingTask(null);
       setCopiedFromTaskCode(null);
-      setCommessa('');
+      setCommessa(options?.prefill?.commessaCode?.trim().toUpperCase() || '');
       setAltroReparto(false);
-      setTaskColorId(DEFAULT_TASK_COLOR_ID);
-      setDescrizione('');
+      setCommessaMancante(false);
+      setWorkOrderId(options?.prefill?.workOrderId || '');
+      setSelectedCommessaMeta(null);
+      setTaskColorId(options?.prefill?.colorId || DEFAULT_TASK_COLOR_ID);
+      setDescrizione(options?.prefill?.descrizione || '');
       setInizioInput(toLocalDateTimeInput(sMs));
       setFineInput(toLocalDateTimeInput(eMs));
       setSelectedEmails(preEmails);
@@ -1121,6 +1181,11 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
     },
     [anchorDate, computeSlotAnchorRect, displayMode, getAbsenceConflictSummary]
   );
+  useEffect(() => {
+    if (!pendingPlanCommessa) return;
+    openNewTaskModal({ prefill: pendingPlanCommessa });
+    onConsumePendingPlanCommessa?.();
+  }, [pendingPlanCommessa, openNewTaskModal, onConsumePendingPlanCommessa]);
 
   const openEditTaskModal = (
     task: Task,
@@ -1145,6 +1210,9 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
     setEditingTask(task);
     setCommessa(task.commessa);
     setAltroReparto(Boolean(task.altroReparto));
+    setCommessaMancante(Boolean(task.commessaMancante) && !task.commessa.trim());
+    setWorkOrderId(task.workOrderId || '');
+    setSelectedCommessaMeta(null);
     setTaskColorId(resolveTaskColorId(task));
     setDescrizione(task.descrizione);
     setInizioInput(toLocalDateTimeInput(task.inizioMs));
@@ -1187,6 +1255,9 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
     setCopiedFromTaskCode(task.taskCode);
     setCommessa(task.commessa);
     setAltroReparto(Boolean(task.altroReparto));
+    setCommessaMancante(Boolean(task.commessaMancante) && !task.commessa.trim());
+    setWorkOrderId(task.workOrderId || '');
+    setSelectedCommessaMeta(null);
     setTaskColorId(resolveTaskColorId(task));
     setDescrizione(task.descrizione);
     setInizioInput(toLocalDateTimeInput(task.inizioMs));
@@ -1264,6 +1335,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
           allTasksForCommessaCount: tasks,
           commessa: task.commessa,
           altroReparto: Boolean(task.altroReparto),
+          commessaMancante: Boolean(task.commessaMancante),
+          workOrderId: task.workOrderId || '',
           colorId: resolveTaskColorId(task),
           descrizione: task.descrizione,
           inizioIso: new Date(newInizioMs).toISOString(),
@@ -1801,6 +1874,11 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
       const parsedEndMs = new Date(fineInput).getTime();
       const prevTaskSnapshot = editingTask;
 
+      const effectiveCommessa =
+        altroReparto || commessaMancante ? commessa.trim() : commessa;
+      const effectiveCommessaMancante =
+        commessaMancante && !altroReparto && !effectiveCommessa;
+
       const savedId = await saveTaskAndAssignments({
         existingTask: editingTask || undefined,
         existingTaskAssignments: editingTask
@@ -1813,8 +1891,10 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
           ? photosByTask.get(editingTask.taskId) || []
           : [],
         allTasksForCommessaCount: tasks,
-        commessa: altroReparto ? commessa.trim() : commessa,
+        commessa: effectiveCommessa,
         altroReparto,
+        commessaMancante: effectiveCommessaMancante,
+        workOrderId: effectiveCommessa ? workOrderId : '',
         colorId: taskColorId,
         descrizione,
         inizioIso: new Date(parsedStartMs).toISOString(),
@@ -1833,21 +1913,21 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
             ? `Nuovo intervento creato (copia di ${copiedFromTaskCode}).`
             : altroReparto
               ? 'Lavorazione altro AT pianificata a margine.'
-              : 'Nuovo intervento pianificato.',
+              : effectiveCommessaMancante
+                ? 'Intervento pianificato con commessa mancante.'
+                : 'Nuovo intervento pianificato.',
         'success'
       );
 
       if (showTaskFormSheetCheckbox && syncSheetOnTaskForm) {
-        const cleanCommessaUpper = (
-          altroReparto ? commessa.trim() : commessa
-        )
-          .trim()
-          .toUpperCase();
+        const cleanCommessaUpper = effectiveCommessa.trim().toUpperCase();
         const optimisticSavedTask: Task = {
           taskId: savedId,
           taskCode: prevTaskSnapshot?.taskCode || savedId,
           commessa: cleanCommessaUpper,
           altroReparto,
+          commessaMancante: effectiveCommessaMancante,
+          workOrderId: effectiveCommessa ? workOrderId : '',
           colorId: taskColorId,
           descrizione: descrizione.trim(),
           inizio: new Date(parsedStartMs).toISOString(),
@@ -1880,28 +1960,31 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
             optimisticSavedTask,
           ];
 
-        try {
-          const outcome = await reconcileTaskMutationOnGoogleSheet({
-            rawGoogleSheetId: settings.googleSheetId,
-            connectGoogleWorkspace,
-            prevTask: prevTaskSnapshot || null,
-            nextTask: optimisticSavedTask,
-            allTasksPostMutation,
-            allAbsences: absences,
-            directory,
-          });
-          const summaryToast = formatSheetSyncToastSummary(outcome);
-          if (summaryToast) {
-            showToast(summaryToast.message, summaryToast.tone);
+        // Sync Google Sheets in background: non blocca mai l'interfaccia
+        void (async () => {
+          try {
+            const outcome = await reconcileTaskMutationOnGoogleSheet({
+              rawGoogleSheetId: settings.googleSheetId,
+              connectGoogleWorkspace,
+              prevTask: prevTaskSnapshot || null,
+              nextTask: optimisticSavedTask,
+              allTasksPostMutation,
+              allAbsences: absences,
+              directory,
+            });
+            const summaryToast = formatSheetSyncToastSummary(outcome);
+            if (summaryToast) {
+              showToast(summaryToast.message, summaryToast.tone);
+            }
+          } catch (sheetErr) {
+            showToast(
+              sheetErr instanceof Error
+                ? `Task salvato nell'app, ma Google Sheet non aggiornato: ${sheetErr.message}`
+                : "Task salvato nell'app, ma aggiornamento Google Sheet non riuscito.",
+              'error'
+            );
           }
-        } catch (sheetErr) {
-          showToast(
-            sheetErr instanceof Error
-              ? `Task salvato nell'app, ma Google Sheet non aggiornato: ${sheetErr.message}`
-              : "Task salvato nell'app, ma aggiornamento Google Sheet non riuscito.",
-            'error'
-          );
-        }
+        })();
       }
 
       setTaskModalOpen(false);
@@ -2976,8 +3059,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   setDisplayMode('day');
                 }}
                 className={`min-h-[32px] px-2 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${displayMode === 'day'
-                    ? 'bg-slate-900 text-white border-slate-950'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                  ? 'bg-slate-900 text-white border-slate-950'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                   }`}
               >
                 Giorno · Tecnici
@@ -2989,8 +3072,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   setDisplayMode('week');
                 }}
                 className={`min-h-[32px] px-2 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${displayMode === 'week'
-                    ? 'bg-slate-900 text-white border-slate-950'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                  ? 'bg-slate-900 text-white border-slate-950'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                   }`}
               >
                 Settimana
@@ -3002,8 +3085,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   setDisplayMode('month');
                 }}
                 className={`min-h-[32px] px-2 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${displayMode === 'month'
-                    ? 'bg-slate-900 text-white border-slate-950'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                  ? 'bg-slate-900 text-white border-slate-950'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                   }`}
               >
                 Mese
@@ -3015,8 +3098,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   setDisplayMode('list');
                 }}
                 className={`inline-flex items-center gap-2 min-h-[32px] px-2 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${displayMode === 'list'
-                    ? 'bg-slate-900 text-white border-slate-950'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                  ? 'bg-slate-900 text-white border-slate-950'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                   }`}
               >
                 <List className="w-3.5 h-3.5" />
@@ -3101,10 +3184,10 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                             : 'Clicca per assegnare il Tecnico reperibile di questa settimana'
                         }
                         className={`inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${oc.techIsSubstituted
-                            ? 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
-                            : techShort
-                              ? 'bg-sky-50 text-sky-950 border-sky-200 hover:bg-sky-100'
-                              : 'bg-white text-slate-600 border-dashed border-slate-300 hover:bg-slate-50'
+                          ? 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
+                          : techShort
+                            ? 'bg-sky-50 text-sky-950 border-sky-200 hover:bg-sky-100'
+                            : 'bg-white text-slate-600 border-dashed border-slate-300 hover:bg-slate-50'
                           }`}
                       >
                         <PhoneCall className="w-3.5 h-3.5 shrink-0 opacity-80" />
@@ -3132,10 +3215,10 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                             : 'Clicca per assegnare l’Assistente (AT) di questa settimana'
                         }
                         className={`inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${oc.assistantIsSubstituted
-                            ? 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
-                            : asstShort
-                              ? 'bg-violet-50 text-violet-950 border-violet-200 hover:bg-violet-100'
-                              : 'bg-white text-slate-600 border-dashed border-slate-300 hover:bg-slate-50'
+                          ? 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
+                          : asstShort
+                            ? 'bg-violet-50 text-violet-950 border-violet-200 hover:bg-violet-100'
+                            : 'bg-white text-slate-600 border-dashed border-slate-300 hover:bg-slate-50'
                           }`}
                       >
                         <Headphones className="w-3.5 h-3.5 shrink-0 opacity-80" />
@@ -3190,6 +3273,9 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
               <option value="ALL">Tutti gli stati</option>
               <option value="PENDING_REVIEW">
                 Da revisionare ({pendingReviewTasksCount})
+              </option>
+              <option value="MISSING_COMMESSA">
+                Commessa mancante ({missingCommessaCount})
               </option>
               <option value="Non Assegnato">Non Assegnato</option>
               <option value="Assegnato">Assegnato</option>
@@ -3313,8 +3399,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                             }
                           }}
                           className={`px-2 py-2 border-r last:border-r-0 border-slate-200 flex items-center justify-between gap-2 transition-colors ${displayMode === 'week'
-                              ? 'cursor-pointer hover:bg-slate-50'
-                              : ''
+                            ? 'cursor-pointer hover:bg-slate-50'
+                            : ''
                             } ${col.isInspectedCol
                               ? 'bg-slate-100/70'
                               : col.isSelectedCol
@@ -3331,16 +3417,16 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                             <div className="flex items-center gap-2">
                               <span
                                 className={`text-xs font-semibold truncate ${col.isTodayCol && displayMode === 'week'
-                                    ? 'inline-flex items-center justify-center px-2 py-0 rounded-md bg-slate-900 text-white font-mono tabular-nums'
-                                    : 'text-slate-900'
+                                  ? 'inline-flex items-center justify-center px-2 py-0 rounded-md bg-slate-900 text-white font-mono tabular-nums'
+                                  : 'text-slate-900'
                                   }`}
                               >
                                 {col.headerTitle}
                               </span>
                               <span
                                 className={`text-[10px] font-mono tabular-nums truncate ${col.isAbsentHeader
-                                    ? 'text-slate-700 font-semibold'
-                                    : 'text-slate-400'
+                                  ? 'text-slate-700 font-semibold'
+                                  : 'text-slate-400'
                                   }`}
                               >
                                 · {col.headerSub}
@@ -3437,8 +3523,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                                 })} (${formatAbsenceDateSummary(abs)})${abs.note ? `\nNote: ${abs.note}` : ''
                                   }`}
                                 className={`absolute z-10 px-2 border text-[10px] font-semibold truncate flex items-center justify-between gap-2 cursor-pointer transition-colors ${span.continuesBefore
-                                    ? 'rounded-l-none'
-                                    : 'rounded-l-md'
+                                  ? 'rounded-l-none'
+                                  : 'rounded-l-md'
                                   } ${span.continuesAfter
                                     ? 'rounded-r-none'
                                     : 'rounded-r-md'
@@ -3517,8 +3603,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                                 t.inizioMs
                               )} – ${formatDateTimeIt(t.fineMs)}`}
                               className={`absolute z-10 px-2 text-[10px] font-semibold truncate flex items-center justify-between gap-2 cursor-pointer transition-colors ${span.continuesBefore
-                                  ? 'rounded-l-none'
-                                  : 'rounded-l-md'
+                                ? 'rounded-l-none'
+                                : 'rounded-l-md'
                                 } ${span.continuesAfter
                                   ? 'rounded-r-none'
                                   : 'rounded-r-md'
@@ -3593,8 +3679,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                                     )
                                   }
                                   className={`w-full px-2 py-0 rounded text-[9.5px] font-semibold truncate text-left flex items-center justify-between gap-2 cursor-pointer ${visual.cardClassName} ${selectedTaskId === t.taskId
-                                      ? 'ring-2 ring-slate-900'
-                                      : ''
+                                    ? 'ring-2 ring-slate-900'
+                                    : ''
                                     }`}
                                   title={`${t.descrizione} (${visual.operatorLabel} · ${formatTaskCommessaLabel(
                                     t
@@ -3801,12 +3887,12 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                             )
                           }
                           className={`relative border-r last:border-r-0 border-slate-200 cursor-crosshair transition-colors ${col.isAbsentHeader
-                              ? 'bg-slate-50/60'
-                              : col.isTodayCol
-                                ? 'bg-slate-50/40'
-                                : col.isInspectedCol
-                                  ? 'bg-slate-50/60'
-                                  : ''
+                            ? 'bg-slate-50/60'
+                            : col.isTodayCol
+                              ? 'bg-slate-50/40'
+                              : col.isInspectedCol
+                                ? 'bg-slate-50/60'
+                                : ''
                             }`}
                           style={{ height: `${TOTAL_GRID_HEIGHT}px` }}
                         >
@@ -4384,8 +4470,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                       }
                     }}
                     className={`p-2 border-b border-r border-slate-200 flex flex-col gap-2 transition-colors cursor-pointer ${inCurrentMonth
-                        ? 'bg-white'
-                        : 'bg-slate-50/60 text-slate-400'
+                      ? 'bg-white'
+                      : 'bg-slate-50/60 text-slate-400'
                       } ${isInspectedCell
                         ? 'bg-slate-100/70 ring-1 ring-inset ring-slate-400'
                         : isSelectedCell
@@ -4396,10 +4482,10 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                     <div className="flex items-center justify-between">
                       <span
                         className={`text-xs font-mono font-semibold tabular-nums ${isTodayCell
-                            ? 'w-5 h-5 rounded-full bg-slate-900 text-white inline-flex items-center justify-center'
-                            : inCurrentMonth
-                              ? 'text-slate-900'
-                              : 'text-slate-400'
+                          ? 'w-5 h-5 rounded-full bg-slate-900 text-white inline-flex items-center justify-center'
+                          : inCurrentMonth
+                            ? 'text-slate-900'
+                            : 'text-slate-400'
                           }`}
                       >
                         {day.getDate()}
@@ -4642,14 +4728,14 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                 }
               }}
               className={`p-2 rounded-lg border transition-colors cursor-pointer ${showKpiQueueDrawer && kpiQueueFilter === 'ALL'
-                  ? 'bg-slate-900 text-white border-slate-950'
-                  : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                ? 'bg-slate-900 text-white border-slate-950'
+                : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                 }`}
             >
               <p
                 className={`text-[11px] truncate ${showKpiQueueDrawer && kpiQueueFilter === 'ALL'
-                    ? 'text-slate-300'
-                    : 'text-slate-500'
+                  ? 'text-slate-300'
+                  : 'text-slate-500'
                   }`}
               >
                 Task
@@ -4670,14 +4756,14 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                 }
               }}
               className={`p-2 rounded-lg border transition-colors cursor-pointer ${showKpiQueueDrawer && kpiQueueFilter === 'IN_PROGRESS'
-                  ? 'bg-slate-900 text-white border-slate-950'
-                  : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                ? 'bg-slate-900 text-white border-slate-950'
+                : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                 }`}
             >
               <p
                 className={`text-[11px] truncate ${showKpiQueueDrawer && kpiQueueFilter === 'IN_PROGRESS'
-                    ? 'text-slate-300'
-                    : 'text-slate-500'
+                  ? 'text-slate-300'
+                  : 'text-slate-500'
                   }`}
               >
                 In corso
@@ -4698,14 +4784,14 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                 }
               }}
               className={`p-2 rounded-lg border transition-colors cursor-pointer ${showKpiQueueDrawer && kpiQueueFilter === 'COMPLETED'
-                  ? 'bg-slate-900 text-white border-slate-950'
-                  : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                ? 'bg-slate-900 text-white border-slate-950'
+                : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                 }`}
             >
               <p
                 className={`text-[11px] truncate ${showKpiQueueDrawer && kpiQueueFilter === 'COMPLETED'
-                    ? 'text-slate-300'
-                    : 'text-slate-500'
+                  ? 'text-slate-300'
+                  : 'text-slate-500'
                   }`}
               >
                 Chiusi
@@ -4719,8 +4805,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
               type="button"
               onClick={() => setShowKpiQueueDrawer(false)}
               className={`p-2 rounded-lg border transition-colors cursor-pointer ${!showKpiQueueDrawer
-                  ? 'bg-slate-900 text-white border-slate-950'
-                  : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                ? 'bg-slate-900 text-white border-slate-950'
+                : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                 }`}
             >
               <p
@@ -4756,8 +4842,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                 }
               }}
               className={`w-full min-h-[36px] px-4 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${showKpiQueueDrawer && kpiQueueFilter === 'PENDING_REVIEW'
-                  ? 'bg-slate-900 text-white border-slate-950'
-                  : 'bg-white text-slate-900 border-slate-400 hover:bg-slate-100'
+                ? 'bg-slate-900 text-white border-slate-950'
+                : 'bg-white text-slate-900 border-slate-400 hover:bg-slate-100'
                 }`}
             >
               <span className="inline-flex items-center gap-2 truncate">
@@ -4780,8 +4866,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   type="button"
                   onClick={() => setKpiQueueFilter('TODAY')}
                   className={`min-h-[28px] px-2 py-0 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${kpiQueueFilter === 'TODAY'
-                      ? 'bg-slate-900 text-white border-slate-950'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    ? 'bg-slate-900 text-white border-slate-950'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                 >
                   Oggi
@@ -4790,8 +4876,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   type="button"
                   onClick={() => setKpiQueueFilter('UNASSIGNED')}
                   className={`min-h-[28px] px-2 py-0 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap tabular-nums ${kpiQueueFilter === 'UNASSIGNED'
-                      ? 'bg-slate-900 text-white border-slate-950'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    ? 'bg-slate-900 text-white border-slate-950'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                 >
                   Da assegnare · {unassignedCount}
@@ -4800,8 +4886,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                   type="button"
                   onClick={() => setKpiQueueFilter('ALL')}
                   className={`min-h-[28px] px-2 py-0 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${kpiQueueFilter === 'ALL'
-                      ? 'bg-slate-900 text-white border-slate-950'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    ? 'bg-slate-900 text-white border-slate-950'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                 >
                   Tutti
@@ -5215,8 +5301,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
             }
           }}
           className={`fixed z-40 w-[408px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-32px)] flex flex-col bg-white border rounded-xl overflow-hidden animate-fluid-pop shadow-2xl ${floatingDropActive
-              ? 'border-slate-900 ring-2 ring-slate-900'
-              : 'border-slate-400'
+            ? 'border-slate-900 ring-2 ring-slate-900'
+            : 'border-slate-400'
             }`}
         >
           {taskModalOpen ? (
@@ -5291,44 +5377,197 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                     </span>
                   </div>
                 )}
-                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={altroReparto}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setAltroReparto(checked);
-                      if (!editingTask) {
-                        if (checked && taskColorId === DEFAULT_TASK_COLOR_ID) {
-                          setTaskColorId('lavender');
-                        } else if (!checked && taskColorId === 'lavender') {
-                          setTaskColorId(DEFAULT_TASK_COLOR_ID);
-                        }
-                      }
-                    }}
-                    className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-                  />
-                  <span className="text-xs font-semibold text-slate-900">
-                    Lavorazione altro AT (senza commessa)
-                  </span>
-                </label>
+
 
                 <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Codice commessa {altroReparto ? '(opzionale)' : '*'}
+                  <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={altroReparto}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAltroReparto(checked);
+                        if (checked) {
+                          setCommessaMancante(false);
+                          setWorkOrderId('');
+                        }
+                        if (!editingTask) {
+                          if (checked && taskColorId === DEFAULT_TASK_COLOR_ID) {
+                            setTaskColorId('lavender');
+                          } else if (!checked && taskColorId === 'lavender') {
+                            setTaskColorId(DEFAULT_TASK_COLOR_ID);
+                          }
+                        }
+                      }}
+                      className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    />
+                    <span className="text-xs font-semibold text-slate-900">
+                      Lavorazione altro AT (senza commessa)
+                    </span>
                   </label>
-                  <input
-                    type="text"
-                    required={!altroReparto}
-                    autoFocus={!altroReparto}
-                    value={commessa}
-                    onChange={(e) => setCommessa(e.target.value.toUpperCase())}
-                    placeholder={
-                      altroReparto
-                        ? 'Opzionale per lavorazione altro AT'
-                        : 'Es. H265001'
-                    }
-                    className="w-full min-h-[36px] px-4 py-2 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+
+                  {!altroReparto && (
+                    <label className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={commessaMancante}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setCommessaMancante(checked);
+                          if (checked) {
+                            setCommessa('');
+                            setWorkOrderId('');
+                            setSelectedCommessaMeta(null);
+                          }
+                        }}
+                        className="w-4 h-4 rounded border-amber-400 text-slate-900 focus:ring-slate-900"
+                      />
+                      <span className="text-xs font-semibold text-amber-950">
+                        Commessa mancante (da associare in seguito)
+                      </span>
+                    </label>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Codice commessa{' '}
+                      {altroReparto || commessaMancante ? '(opzionale)' : '*'}
+                    </label>
+                    {selectedCommessaMeta && (
+                      <span className="text-[10px] font-mono text-slate-500 truncate max-w-[180px]">
+                        {selectedCommessaMeta.ragioneSociale}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required={!altroReparto && !commessaMancante}
+                      autoFocus={!altroReparto && !commessaMancante}
+                      value={commessa}
+                      onChange={(e) => {
+                        const nextVal = e.target.value.toUpperCase();
+                        setCommessa(nextVal);
+                        if (nextVal.trim() && commessaMancante) {
+                          setCommessaMancante(false);
+                        }
+                        if (
+                          selectedCommessaMeta &&
+                          selectedCommessaMeta.commessaCode !== nextVal.trim()
+                        ) {
+                          setSelectedCommessaMeta(null);
+                        }
+                      }}
+                      placeholder={
+                        altroReparto
+                          ? 'Opzionale per lavorazione altro AT'
+                          : commessaMancante
+                            ? 'Commessa mancante — lascia vuoto'
+                            : 'Es. H265001 o clicca Cerca'
+                      }
+                      className="flex-1 min-w-0 min-h-[36px] px-3 py-2 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCommessaPickerOpen(true)}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 hover:border-slate-400 text-xs font-semibold text-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
+                      title="Apri ricerca commesse con filtri"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>Cerca</span>
+                    </button>
+                  </div>
+
+                  {selectedCommessaMeta && (
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-[11px] text-slate-600 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {selectedCommessaMeta.odlCode
+                          ? `ODL ${selectedCommessaMeta.odlCode} · `
+                          : ''}
+                        {selectedCommessaMeta.descrizione}
+                      </span>
+                      {selectedCommessaMeta.garaAppalto && (
+                        <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                          {selectedCommessaMeta.garaAppalto}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {availableWorkOrders.length > 0 &&
+                  !altroReparto &&
+                  !commessaMancante && (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Lavorazione interna (opzionale)
+                      </label>
+                      <select
+                        value={workOrderId}
+                        onChange={(e) => {
+                          const nextWoId = e.target.value;
+                          setWorkOrderId(nextWoId);
+                          const chosen = availableWorkOrders.find(
+                            (w) => w.workOrderId === nextWoId
+                          );
+                          if (chosen && !editingTask && !descrizione.trim()) {
+                            setDescrizione(
+                              [
+                                chosen.riferimentoTk,
+                                chosen.sitoSpecifico,
+                                chosen.titolo,
+                              ]
+                                .filter(Boolean)
+                                .join(' - ')
+                            );
+                          }
+                        }}
+                        className="w-full min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                      >
+                        <option value="">
+                          Nessuna lavorazione specifica ({availableWorkOrders.length}{' '}
+                          disponibili)
+                        </option>
+                        {availableWorkOrders.map((wo) => (
+                          <option key={wo.workOrderId} value={wo.workOrderId}>
+                            {wo.riferimentoTk ? `[${wo.riferimentoTk}] ` : ''}
+                            {wo.titolo}
+                            {wo.sitoSpecifico ? ` · ${wo.sitoSpecifico}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Descrizione lavoro *
+                    </label>
+                    {selectedCommessaMeta?.descrizione &&
+                      descrizione.trim() !==
+                      selectedCommessaMeta.descrizione.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDescrizione(selectedCommessaMeta.descrizione)
+                          }
+                          className="text-[11px] font-semibold text-slate-700 hover:text-slate-950 underline cursor-pointer"
+                        >
+                          Usa descrizione commessa
+                        </button>
+                      )}
+                  </div>
+                  <textarea
+                    rows={2}
+                    required
+                    value={descrizione}
+                    onChange={(e) => setDescrizione(e.target.value)}
+                    placeholder="Descrivi l'attività tecnica..."
+                    className="w-full px-4 py-2 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
                   />
                 </div>
 
@@ -5338,20 +5577,6 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                     value={taskColorId}
                     onChange={setTaskColorId}
                     operatorColorLabels={settings.operatorColorLabels}
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Descrizione lavoro *
-                  </label>
-                  <textarea
-                    rows={2}
-                    required
-                    value={descrizione}
-                    onChange={(e) => setDescrizione(e.target.value)}
-                    placeholder="Descrivi l'attività tecnica..."
-                    className="w-full px-4 py-2 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
                   />
                 </div>
 
@@ -5428,8 +5653,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                           <label
                             key={tech.memberId}
                             className={`flex items-center justify-between gap-2 px-4 py-2 ${blocked
-                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : 'hover:bg-slate-50 cursor-pointer'
+                              ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                              : 'hover:bg-slate-50 cursor-pointer'
                               }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -5672,8 +5897,8 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
                               handleAdminBatchTaskStatus(selectedTask, st)
                             }
                             className={`min-h-[36px] px-2 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap truncate ${isCurrent
-                                ? 'bg-slate-900 text-white border-slate-950'
-                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                              ? 'bg-slate-900 text-white border-slate-950'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
                               }`}
                           >
                             {st === 'Preso in Carico' ? 'In carico' : st}
@@ -6267,6 +6492,27 @@ export const AdminCalendarTasksView: React.FC<AdminCalendarTasksViewProps> = ({
         uploading={uploadingPhoto}
         progress={photoUploadProgress}
         technicianLabel={pendingPhotoTarget?.technicianName}
+      />
+      {/* Overlay Ricerca Commessa */}
+      <CommessaPickerModal
+        open={commessaPickerOpen}
+        initialQuery={commessa}
+        selectedCommessaCode={commessa}
+        onClose={() => setCommessaPickerOpen(false)}
+        onSelect={(picked) => {
+          setCommessa(picked.commessaCode);
+          setCommessaMancante(false);
+          setAltroReparto(false);
+          setSelectedCommessaMeta(picked);
+          setWorkOrderId('');
+          if (picked.colorId && !editingTask) {
+            setTaskColorId(picked.colorId);
+          }
+          // Precompila la descrizione (sempre modificabile) su nuovo task o campo vuoto
+          if (picked.descrizione && (!editingTask || !descrizione.trim())) {
+            setDescrizione(picked.descrizione);
+          }
+        }}
       />
     </div>
   );

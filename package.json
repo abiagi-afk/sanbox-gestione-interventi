@@ -13,20 +13,22 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@block65/webcrypto-web-push": "^1.0.2",
     "@google/genai": "^2.4.0",
+    "@neondatabase/serverless": "^0.10.4",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "firebase": "^13.1.0",
+    "hono": "^4.7.5",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "vite": "^8.3.0",
-    "hono": "^4.7.5",
-    "@neondatabase/serverless": "^0.10.4",
-    "@block65/webcrypto-web-push": "^1.0.2"
+    "read-excel-file": "^9.3.20",
+    "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250321.0",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
@@ -37,7 +39,6 @@
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0",
-    "wrangler": "^3.114.0",
-    "@cloudflare/workers-types": "^4.20250321.0"
+    "wrangler": "^3.114.0"
   }
 }

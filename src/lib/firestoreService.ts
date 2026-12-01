@@ -22,7 +22,16 @@ import {
   UsedMaterial,
   UserProfile,
   UserRole,
+  CommessaDetailPayload,
+  CommessaFilterOptions,
+  CommessaRecord,
+  CommessaStatoPortale,
+  CommessaSummaryRow,
+  OdlRecord,
+  OdlSummaryRow,
+  WorkOrder,
   VALIDATION_LIMITS,
+  CommesseCatalogPayload,
 } from '../types/domain';
 import {
   ApiError,
@@ -263,8 +272,8 @@ export function deriveLiveTasksFromAssignments(
         ? 'Completato'
         : t.statoPrevalente === 'Preso in Carico' &&
           t.assignedEmails.length === 1
-        ? 'Preso in Carico'
-        : 'Assegnato';
+          ? 'Preso in Carico'
+          : 'Assegnato';
 
     let hasAnyLiveMatch = false;
     const liveStatuses: AssignmentStatus[] = t.assignedEmails.map((em, idx) => {
@@ -602,6 +611,8 @@ export async function saveTaskAndAssignments(params: {
   inizioIso: string;
   fineIso: string;
   altroReparto?: boolean;
+  commessaMancante?: boolean;
+  workOrderId?: string;
   colorId?: TaskColorId;
   assignees: SelectedAssignee[];
   adminUid: string;
@@ -622,6 +633,8 @@ export async function saveTaskAndAssignments(params: {
       inizioIso: params.inizioIso,
       fineIso: params.fineIso,
       altroReparto: Boolean(params.altroReparto),
+      commessaMancante: Boolean(params.commessaMancante),
+      workOrderId: params.workOrderId || '',
       colorId: params.colorId,
       assignees: params.assignees,
       currentAdminUids: params.currentAdminUids,
@@ -1325,4 +1338,234 @@ export async function importLegacyFirestoreToNeon(): Promise<{
 
   notifyLocalDataMutated();
   return res.imported;
+}
+
+// ---------------------------------------------------------------------------
+// 12. Portale Commesse, Ordini di Lavoro (ODL) e Lavorazioni Interne
+// ---------------------------------------------------------------------------
+
+export async function searchCommesseForPicker(params: {
+  q?: string;
+  statoErp?: string;
+  ragioneSociale?: string;
+  garaAppalto?: string;
+  odlCode?: string;
+  assistenteNome?: string;
+  limit?: number;
+}): Promise<CommessaRecord[]> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.statoErp !== undefined) qs.set('statoErp', params.statoErp);
+  if (params.ragioneSociale) qs.set('ragioneSociale', params.ragioneSociale);
+  if (params.garaAppalto) qs.set('garaAppalto', params.garaAppalto);
+  if (params.odlCode) qs.set('odlCode', params.odlCode);
+  if (params.assistenteNome) qs.set('assistenteNome', params.assistenteNome);
+  if (params.limit) qs.set('limit', String(params.limit));
+
+  const res = await apiDataRequest<{ items: CommessaRecord[] }>(
+    `/commesse/search?${qs.toString()}`,
+    { method: 'GET' }
+  );
+  return res.items || [];
+}
+
+export interface CommesseFilterParams {
+  q?: string;
+  commessaCodeQ?: string;
+  descrizioneQ?: string;
+  odlCode?: string;
+  garaAppalto?: string;
+  ragioneSociale?: string;
+  assistenteNome?: string;
+  statoErp?: string;
+  statoPortale?: string;
+  odlTipo?: string;
+  settoreBusiness?: string;
+  onlyWithActivity?: boolean;
+}
+
+function buildCommesseQueryString(
+  params?: CommesseFilterParams & { page?: number; pageSize?: number }
+): string {
+  const qs = new URLSearchParams();
+  if (!params) return '';
+  if (params.q) qs.set('q', params.q);
+  if (params.commessaCodeQ) qs.set('commessaCodeQ', params.commessaCodeQ);
+  if (params.descrizioneQ) qs.set('descrizioneQ', params.descrizioneQ);
+  if (params.odlCode && params.odlCode !== 'ALL') qs.set('odlCode', params.odlCode);
+  if (params.garaAppalto && params.garaAppalto !== 'ALL') qs.set('garaAppalto', params.garaAppalto);
+  if (params.ragioneSociale && params.ragioneSociale !== 'ALL') qs.set('ragioneSociale', params.ragioneSociale);
+  if (params.assistenteNome && params.assistenteNome !== 'ALL') qs.set('assistenteNome', params.assistenteNome);
+  if (params.statoErp !== undefined) qs.set('statoErp', params.statoErp);
+  if (params.statoPortale && params.statoPortale !== 'ALL') qs.set('statoPortale', params.statoPortale);
+  if (params.odlTipo && params.odlTipo !== 'ALL') qs.set('odlTipo', params.odlTipo);
+  if (params.settoreBusiness && params.settoreBusiness !== 'ALL') qs.set('settoreBusiness', params.settoreBusiness);
+  if (params.onlyWithActivity) qs.set('onlyWithActivity', '1');
+  if (params.page) qs.set('page', String(params.page));
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+  return qs.toString();
+}
+
+export async function fetchCommesseFilters(
+  params?: CommesseFilterParams
+): Promise<CommessaFilterOptions> {
+  const query = buildCommesseQueryString(params);
+  return apiDataRequest<CommessaFilterOptions>(
+    query ? `/commesse/filters?${query}` : '/commesse/filters',
+    { method: 'GET' }
+  );
+}
+
+export async function fetchCommessePage(
+  params: CommesseFilterParams & { page?: number; pageSize?: number }
+): Promise<{
+  items: CommessaSummaryRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+}> {
+  const query = buildCommesseQueryString(params);
+  return apiDataRequest(`/commesse?${query}`, { method: 'GET' });
+}
+
+export async function fetchCommessaDetail(
+  commessaCode: string
+): Promise<CommessaDetailPayload> {
+  return apiDataRequest<CommessaDetailPayload>(
+    `/commesse/${encodeURIComponent(commessaCode.trim().toUpperCase())}/detail`,
+    { method: 'GET' }
+  );
+}
+
+export async function fetchCommesseHashes(): Promise<Record<string, string>> {
+  const res = await apiDataRequest<{ hashes: Record<string, string> }>(
+    '/commesse/hashes',
+    { method: 'GET' }
+  );
+  return res.hashes || {};
+}
+
+export async function importCommesseDeltaBatch(
+  items: Array<
+    Pick<
+      CommessaRecord,
+      | 'commessaCode'
+      | 'odlCode'
+      | 'descrizione'
+      | 'garaAppalto'
+      | 'ragioneSociale'
+      | 'statoErp'
+      | 'assistenteNome'
+      | 'dataInizio'
+      | 'erpRowHash'
+    >
+  >
+): Promise<number> {
+  const res = await apiDataRequest<{ upserted: number }>('/commesse/import-xlsx', {
+    method: 'POST',
+    body: { items },
+  });
+  return Number(res.upserted || 0);
+}
+
+export async function updateCommessaAdminFields(params: {
+  commessaCode: string;
+  statoPortale: CommessaStatoPortale;
+  colorId: TaskColorId;
+  noteAdmin: string;
+}): Promise<void> {
+  await apiDataRequest('/commesse/update', {
+    method: 'POST',
+    body: params,
+  });
+}
+
+export async function fetchOdlList(): Promise<OdlSummaryRow[]> {
+  const res = await apiDataRequest<{ items: OdlSummaryRow[] }>('/odl', {
+    method: 'GET',
+  });
+  return res.items || [];
+}
+
+export async function fetchOdlHashes(): Promise<Record<string, string>> {
+  const res = await apiDataRequest<{ hashes: Record<string, string> }>(
+    '/odl/hashes',
+    { method: 'GET' }
+  );
+  return res.hashes || {};
+}
+
+export async function importOdlDeltaBatch(items: OdlRecord[]): Promise<number> {
+  const res = await apiDataRequest<{ upserted: number }>('/odl/import-xlsx', {
+    method: 'POST',
+    body: { items },
+  });
+  return Number(res.upserted || 0);
+}
+
+export async function fetchWorkOrdersByCommessa(
+  commessaCode: string
+): Promise<WorkOrder[]> {
+  const res = await apiDataRequest<{ items: WorkOrder[] }>(
+    `/work-orders?commessaCode=${encodeURIComponent(commessaCode.trim().toUpperCase())}`,
+    { method: 'GET' }
+  );
+  return res.items || [];
+}
+
+export async function upsertWorkOrder(params: {
+  workOrderId?: string;
+  commessaCode: string;
+  riferimentoTk?: string;
+  titolo: string;
+  sitoSpecifico?: string;
+  statoAdmin: CommessaStatoPortale;
+  noteAdmin?: string;
+}): Promise<string> {
+  const res = await apiDataRequest<{ workOrderId: string }>('/work-orders/upsert', {
+    method: 'POST',
+    body: params,
+  });
+  return res.workOrderId;
+}
+
+export async function deleteWorkOrder(workOrderId: string): Promise<void> {
+  await apiDataRequest('/work-orders/delete', {
+    method: 'POST',
+    body: { workOrderId },
+  });
+}
+
+export async function fetchCommesseCatalog(): Promise<CommesseCatalogPayload> {
+  return apiDataRequest<CommesseCatalogPayload>('/commesse/catalog', {
+    method: 'GET',
+  });
+}
+
+export async function bulkUpdateCommesseAdmin(params: {
+  commessaCodes: string[];
+  statoPortale?: CommessaStatoPortale;
+  colorId?: TaskColorId;
+}): Promise<number> {
+  const res = await apiDataRequest<{ updated: number }>(
+    '/commesse/bulk-update',
+    {
+      method: 'POST',
+      body: params,
+    }
+  );
+  return Number(res.updated || 0);
+}
+
+export async function bulkUpdateOdlAdmin(params: {
+  odlCodes: string[];
+  statoPortale?: CommessaStatoPortale;
+  colorId?: TaskColorId;
+  propagateToCommesse?: boolean;
+}): Promise<number> {
+  const res = await apiDataRequest<{ updatedOdl: number }>('/odl/bulk-update', {
+    method: 'POST',
+    body: params,
+  });
+  return Number(res.updatedOdl || 0);
 }

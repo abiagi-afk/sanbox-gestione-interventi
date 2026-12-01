@@ -72,7 +72,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function base64UrlToBytes(b64url: string): Uint8Array {
+function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
   const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
   const bin = atob(b64);
@@ -83,7 +83,7 @@ function base64UrlToBytes(b64url: string): Uint8Array {
   return out;
 }
 
-function concatBytes(...arrays: Uint8Array[]): Uint8Array {
+function concatBytes(...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const total = arrays.reduce((sum, a) => sum + a.length, 0);
   const out = new Uint8Array(total);
   let offset = 0;
@@ -94,7 +94,10 @@ function concatBytes(...arrays: Uint8Array[]): Uint8Array {
   return out;
 }
 
-async function hmacSha256(keyBytes: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
+async function hmacSha256(
+  keyBytes: Uint8Array<ArrayBuffer>,
+  data: Uint8Array<ArrayBuffer>
+): Promise<Uint8Array<ArrayBuffer>> {
   const key = await crypto.subtle.importKey(
     'raw',
     keyBytes,
@@ -299,8 +302,8 @@ function buildGmailRawMessageBase64Url(params: {
 function hasGoogleOAuthSecrets(env: WorkerEnv): boolean {
   return Boolean(
     env.GMAIL_CLIENT_ID?.trim() &&
-      env.GMAIL_CLIENT_SECRET?.trim() &&
-      env.GMAIL_REFRESH_TOKEN?.trim()
+    env.GMAIL_CLIENT_SECRET?.trim() &&
+    env.GMAIL_REFRESH_TOKEN?.trim()
   );
 }
 
@@ -450,7 +453,7 @@ app.get('/api/health', (c) =>
 // Monta tutte le rotte /api/data/*
 const dataRouter = createDataRouter({
   verifyBearerToken,
-  broadcastSync: () => {},
+  broadcastSync: () => { },
 });
 app.route('/api/data', dataRouter);
 
@@ -550,8 +553,8 @@ app.post('/api/email/send', async (c) => {
     Array.isArray(body.to)
       ? body.to
       : typeof body.to === 'string'
-      ? body.to.split(/[,;]+/)
-      : []
+        ? body.to.split(/[,;]+/)
+        : []
   )
     .map((item) => String(item || '').trim().toLowerCase())
     .filter(Boolean);
@@ -560,8 +563,8 @@ app.post('/api/email/send', async (c) => {
     Array.isArray(body.cc)
       ? body.cc
       : typeof body.cc === 'string'
-      ? body.cc.split(/[,;]+/)
-      : []
+        ? body.cc.split(/[,;]+/)
+        : []
   )
     .map((item) => String(item || '').trim().toLowerCase())
     .filter(Boolean);
@@ -679,9 +682,9 @@ app.post('/api/email/send', async (c) => {
   // 3. Coda di sicurezza PostgreSQL Neon (zero perdita dati)
   const combinedError = errors.join(' · ') || 'Invio Gmail temporaneamente non disponibile.';
   const randHex = Array.from(crypto.getRandomValues(new Uint8Array(4)))
-  .map((b) => b.toString(16).padStart(2, '0'))
-  .join('');
-const outboxId = `outbox_${Date.now()}_${randHex}`;
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const outboxId = `outbox_${Date.now()}_${randHex}`;
   await enqueueEmailOutboxEntry({
     outboxId,
     to: recipients,
@@ -899,8 +902,8 @@ app.post('/api/push/notify-task-completed', async (c) => {
     (body.pendingAdminReview
       ? `Completato (Da revisionare) · ${completedByName}`
       : commessa
-      ? `Task Completato · ${commessa}`
-      : `Task Completato · ${completedByName}`);
+        ? `Task Completato · ${commessa}`
+        : `Task Completato · ${completedByName}`);
 
   const computedBody =
     body.body ||

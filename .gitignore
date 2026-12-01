@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.wrangler/
+.vscode/
+.dev.vars
+.env
+.env.local
+backup_*.sql
+sync_*.sql
+*.xlsx
+.DS_Store
+Thumbs.db
